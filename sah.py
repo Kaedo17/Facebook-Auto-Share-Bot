@@ -3,10 +3,12 @@ import requests
 import random
 from getpass import getpass
 from selenium import webdriver
+from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.common.by import By
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
+from webdriver_manager.chrome import ChromeDriverManager
 import json
 import os
 
@@ -45,21 +47,59 @@ class FacebookShareBot:
         
         return email, password
     
+    def setup_chrome_driver(self):
+        """Setup Chrome driver with automatic installation"""
+        print("[+] Setting up Chrome driver...")
+        
+        # Create Chrome options
+        options = webdriver.ChromeOptions()
+        
+        # Basic options
+        options.add_experimental_option("excludeSwitches", ["enable-logging"])
+        
+        # Anti-detection settings
+        options.add_argument('--disable-blink-features=AutomationControlled')
+        options.add_experimental_option("excludeSwitches", ["enable-automation"])
+        options.add_experimental_option('useAutomationExtension', False)
+        options.add_argument('--disable-infobars')
+        options.add_argument('--start-maximized')
+        
+        # Uncomment to run in background (headless)
+        # options.add_argument('--headless')
+        # options.add_argument('--no-sandbox')
+        # options.add_argument('--disable-dev-shm-usage')
+        
+        try:
+            # Automatically download and setup Chrome driver
+            service = Service(ChromeDriverManager().install())
+            driver = webdriver.Chrome(service=service, options=options)
+            
+            # Execute CDP commands to bypass detection
+            driver.execute_cdp_cmd('Network.setUserAgentOverride', {
+                "userAgent": 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+            })
+            driver.execute_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
+            
+            print("[✓] Chrome driver setup complete!")
+            return driver
+            
+        except Exception as e:
+            print(f"[!] Error setting up Chrome driver: {e}")
+            print("[!] Trying fallback method...")
+            
+            # Fallback to manual driver
+            options.add_experimental_option("excludeSwitches", ["enable-logging"])
+            return webdriver.Chrome(options=options)
+    
     def selenium_method(self, post_url, share_count, delay):
         """Method 1: Using Selenium (Browser Automation)"""
         print("\n[+] Starting Selenium method...")
         
         email, password = self.get_user_credentials()
         
-        # Setup Chrome browser
-        options = webdriver.ChromeOptions()
-        options.add_experimental_option("excludeSwitches", ["enable-logging"])
-        
-        # Uncomment to run in background (headless)
-        # options.add_argument('--headless')
-        
-        driver = webdriver.Chrome(options=options)
-        wait = WebDriverWait(driver, 10)
+        # Setup Chrome browser with automatic driver installation
+        driver = self.setup_chrome_driver()
+        wait = WebDriverWait(driver, 15)
         
         try:
             # Login to Facebook
@@ -74,42 +114,71 @@ class FacebookShareBot:
             pass_field.send_keys(password)
             pass_field.send_keys(Keys.RETURN)
             
-            time.sleep(3)  # Wait for login
+            time.sleep(5)  # Wait for login
+            
+            # Check if login was successful
+            if "login" in driver.current_url.lower():
+                print("[!] Login may have failed. Please check credentials.")
+                input("Press Enter to continue anyway...")
             
             # Start sharing
             print(f"[+] Starting {share_count} shares...")
+            successful_shares = 0
             
             for i in range(1, share_count + 1):
                 print(f"[{i}/{share_count}] Sharing post...")
                 
                 # Go to the post
                 driver.get(post_url)
-                time.sleep(2)
+                time.sleep(3)
                 
                 try:
                     # Try to find and click share button
                     # Note: Facebook's HTML structure changes frequently
                     # You may need to update these selectors
                     
-                    # Wait for page to load
-                    time.sleep(2)
+                    # Try multiple selectors for share button
+                    share_selectors = [
+                        "//span[contains(text(), 'Share')]",
+                        "//div[@aria-label='Share']",
+                        "//a[contains(@href, 'sharer.php')]",
+                        "//div[contains(@role, 'button') and contains(@aria-label, 'Share')]",
+                    ]
                     
-                    # Method 1: Click share button
-                    share_button = wait.until(
-                        EC.element_to_be_clickable((By.XPATH, "//span[contains(text(), 'Share')]"))
-                    )
-                    share_button.click()
+                    share_button = None
+                    for selector in share_selectors:
+                        try:
+                            share_button = driver.find_element(By.XPATH, selector)
+                            if share_button.is_displayed():
+                                share_button.click()
+                                time.sleep(2)
+                                break
+                        except:
+                            continue
                     
-                    time.sleep(1)
-                    
-                    # Click "Share now" or "Share to News Feed"
-                    share_now = wait.until(
-                        EC.element_to_be_clickable((By.XPATH, "//span[contains(text(), 'Share now') or contains(text(), 'Share to News Feed')]"))
-                    )
-                    share_now.click()
-                    
-                    print(f"    ✓ Share {i} completed")
-                    
+                    if share_button:
+                        # Try to click "Share now" or "Share to News Feed"
+                        share_now_selectors = [
+                            "//span[contains(text(), 'Share now')]",
+                            "//span[contains(text(), 'Share to News Feed')]",
+                            "//div[@aria-label='Share to News Feed']",
+                        ]
+                        
+                        for selector in share_now_selectors:
+                            try:
+                                share_now = driver.find_element(By.XPATH, selector)
+                                share_now.click()
+                                time.sleep(2)
+                                print(f"    ✓ Share {i} completed")
+                                successful_shares += 1
+                                break
+                            except:
+                                continue
+                        else:
+                            print(f"    ⚠️ Could not find 'Share now' button")
+                    else:
+                        print(f"    ✗ Could not find Share button")
+                        
                 except Exception as e:
                     print(f"    ✗ Could not share: {str(e)[:50]}...")
                     print("    Tip: Facebook may have changed their interface")
@@ -117,10 +186,13 @@ class FacebookShareBot:
                 # Random delay to appear more human
                 actual_delay = delay + random.randint(-2, 2)
                 if i < share_count:  # Don't wait after last share
-                    time.sleep(max(1, actual_delay))
+                    time.sleep(max(5, actual_delay))
             
             print(f"\n[✓] Completed {share_count} shares!")
+            print(f"[+] Successful shares: {successful_shares}/{share_count}")
             
+        except Exception as e:
+            print(f"[!] Error during execution: {e}")
         finally:
             input("\nPress Enter to close browser...")
             driver.quit()
@@ -137,6 +209,8 @@ class FacebookShareBot:
         access_token = input("Enter Access Token: ")
         
         # This is a basic template - you need proper Facebook API setup
+        successful_shares = 0
+        
         for i in range(1, share_count + 1):
             print(f"[{i}/{share_count}] Attempting API share...")
             
@@ -154,23 +228,39 @@ class FacebookShareBot:
                 response = requests.post(api_url, params=params)
                 if response.status_code == 200:
                     print(f"    ✓ Share {i} successful")
+                    successful_shares += 1
                 else:
                     print(f"    ✗ Failed: {response.json()}")
             except Exception as e:
                 print(f"    ✗ Error: {e}")
             
-            time.sleep(delay)
+            if i < share_count:
+                time.sleep(delay)
+        
+        print(f"\n[✓] API sharing completed!")
+        print(f"[+] Successful shares: {successful_shares}/{share_count}")
     
     def run(self):
         """Main bot runner"""
         print("=" * 50)
-        print("FACEBOOK SHARE BOT")
+        print("FACEBOOK SHARE BOT WITH AUTO DRIVER INSTALLATION")
         print("=" * 50)
         
         # Get user inputs
         post_url = input("\nEnter Facebook post URL: ")
         share_count = int(input("How many shares? "))
         delay = int(input("Delay between shares (seconds, recommended 10+): "))
+        
+        # Validate inputs
+        if share_count <= 0:
+            print("[!] Share count must be positive!")
+            return
+        
+        if delay < 5:
+            print("[!] Warning: Delay less than 5 seconds may trigger Facebook detection!")
+            proceed = input("Continue anyway? (y/n): ").lower()
+            if proceed != 'y':
+                return
         
         # Choose method
         print("\nChoose sharing method:")
@@ -197,7 +287,8 @@ class FacebookShareBot:
         
         for i in range(1, share_count + 1):
             print(f"[{i}/{share_count}] Simulating share...")
-            time.sleep(delay)
+            if i < share_count:
+                time.sleep(delay)
         
         print(f"\n[✓] Test completed - {share_count} simulated shares")
 
